@@ -351,7 +351,11 @@
                     </div>
                 </div>
 
-                <div class="bg-slate-50 border-t border-slate-200 px-4 sm:px-6 py-3 shrink-0 flex justify-end">
+                <div class="bg-slate-50 border-t border-slate-200 px-4 sm:px-6 py-3 shrink-0 flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button id="copyRecordLinkBtn" type="button" onclick="copyRecordLink()" class="bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 px-3 py-2 rounded text-sm font-medium transition-colors" hidden>Copy record link</button>
+                        <span id="recordLinkStatus" role="status" class="text-xs text-slate-600"></span>
+                    </div>
                     <button onclick="closeDetailsModal()" class="bg-slate-800 hover:bg-slate-700 text-white px-4 py-2 rounded text-sm font-medium transition-colors w-full sm:w-auto">Close Details</button>
                 </div>
             </div>
@@ -361,6 +365,7 @@
 
     <script>
         let currentDataset = 'calls'; // 'calls', 'gos', or 'arrests'
+        let loadedYear = '';
         let rawData = [];
         let filteredData = [];
         let allMatches = [];
@@ -381,6 +386,7 @@
 
         const FETCH_TIMEOUT_MS = 25000;
         const LARGE_DATASET_WARNING_ROWS = 60000;
+        const RECORD_ID_FIELDS = { calls: 'call_id', gos: 'report_id', arrests: '_arrest_link_id' };
 
         // UI Elements
         const fetchBtn = document.getElementById('fetchBtn');
@@ -393,6 +399,8 @@
         const pageInfo = document.getElementById('pageInfo');
         const detailsModal = document.getElementById('detailsModal');
         const detailsModalContent = document.getElementById('detailsModalContent');
+        const copyRecordLinkBtn = document.getElementById('copyRecordLinkBtn');
+        const recordLinkStatus = document.getElementById('recordLinkStatus');
         const priorityFilterContainer = document.getElementById('priorityFilterContainer');
         const loadWarningBanner = document.getElementById('loadWarningBanner');
         const dateOrderWarning = document.getElementById('dateOrderWarning');
@@ -748,7 +756,19 @@
                     dateStyle: 'medium', timeZone: 'America/Phoenix'
                 }).format(refreshedAt)}`;
                 dateLabel.hidden = false;
+                const params = new URLSearchParams(location.search);
+                const sharedYear = params.get('year');
+                const sharedType = params.get('dataset');
+                const sharedId = params.get('record');
+                const validLink = sharedId && snapshot.years.includes(sharedYear)
+                    && Object.hasOwn(RECORD_ID_FIELDS, sharedType);
+                if (validLink) yearSelect.value = sharedYear;
+
                 await fetchData();
+                if (validLink && loadedYear === sharedYear && openSharedRecord(sharedType, sharedId)) return;
+                if (params.has('record')) {
+                    showLoadWarning('The linked record is unavailable in the current snapshot.');
+                }
             } catch (error) {
                 console.error('Snapshot load error:', error);
                 yearSelect.options[0].textContent = 'Years unavailable';
@@ -866,6 +886,7 @@
             fetchBtn.disabled = true;
             setStatus(`Loading remote CSV (${year})...`, 'loading');
 
+            loadedYear = '';
             rawData = [];
             goReports = [];
             arrestRecords = [];
@@ -877,6 +898,7 @@
                 if (requestId !== activeDataRequest) return;
 
                 processAndMapData(bundle);
+                loadedYear = year;
 
                 const totalRows = rawData.length + goReports.length + arrestRecords.length;
 
@@ -1297,6 +1319,44 @@
             `;
         }
 
+        function openSharedRecord(type, id) {
+            const records = { calls: rawData, gos: goReports, arrests: arrestRecords }[type];
+            const matches = records.filter(record => record[RECORD_ID_FIELDS[type]] === id);
+            if (matches.length !== 1) return false;
+
+            document.getElementById('datasetSelect').value = type;
+            switchDataset();
+            viewDetails(matches[0]._internal_idx);
+            return true;
+        }
+
+        function updateRecordAddress(type, record) {
+            const url = new URL(location.href);
+            const recordId = record?.[RECORD_ID_FIELDS[type]];
+            if (loadedYear && recordId) {
+                url.searchParams.set('year', loadedYear);
+                url.searchParams.set('dataset', type);
+                url.searchParams.set('record', recordId);
+            } else if (url.searchParams.has('record')) {
+                url.searchParams.delete('year');
+                url.searchParams.delete('dataset');
+                url.searchParams.delete('record');
+            }
+            if (url.href !== location.href) history.replaceState(history.state, '', url);
+            copyRecordLinkBtn.hidden = !loadedYear || !recordId;
+            recordLinkStatus.textContent = '';
+        }
+
+        async function copyRecordLink() {
+            const link = location.href;
+            try {
+                await navigator.clipboard.writeText(link);
+                if (location.href === link) recordLinkStatus.textContent = 'Link copied.';
+            } catch {
+                if (location.href === link) recordLinkStatus.textContent = 'Copy the link from the address bar.';
+            }
+        }
+
         function viewDetails(internalIdx) {
             let record = null;
             let type = '';
@@ -1454,6 +1514,7 @@
             document.getElementById('md_lat').innerText = latStr || '--';
             document.getElementById('md_lon').innerText = lonStr || '--';
 
+            updateRecordAddress(type, record);
             detailsModal.classList.remove('hidden');
             setTimeout(() => {
                 detailsModal.classList.remove('opacity-0');
@@ -1465,6 +1526,7 @@
         }
 
         function closeDetailsModal() {
+            updateRecordAddress();
             detailsModal.classList.add('opacity-0');
             detailsModalContent.classList.remove('scale-100');
             detailsModalContent.classList.add('scale-95');
