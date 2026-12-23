@@ -891,6 +891,7 @@
                 return;
             }
 
+            const useDateDefaults = year !== loadedYear;
             activeDataRequest += 1;
             const requestId = activeDataRequest;
             linkageCache.clear();
@@ -915,6 +916,7 @@
 
                 processAndMapData(bundle);
                 loadedYear = year;
+                if (useDateDefaults) setDefaultDateRange(year);
 
                 const totalRows = rawData.length + goReports.length + arrestRecords.length;
 
@@ -1006,13 +1008,24 @@
             }
         }
 
+        function setDefaultDateRange(year) {
+            if (!year) return;
+
+            const parts = new Intl.DateTimeFormat('en-US', {
+                timeZone: 'America/Phoenix', year: 'numeric', month: '2-digit', day: '2-digit'
+            }).formatToParts(new Date());
+            const today = ['year', 'month', 'day']
+                .map(part => parts.find(({ type }) => type === part).value).join('-');
+            startDateInput.value = `${year}-01-01`;
+            endDateInput.value = year === today.slice(0, 4) ? today : `${year}-12-31`;
+        }
+
         function applyQuickFilter(filterType) {
             document.getElementById('searchInput').value = '';
             document.getElementById('typeFilter').value = 'all';
             document.getElementById('districtFilter').value = 'all';
             document.getElementById('beatFilter').value = 'all';
-            startDateInput.value = '';
-            endDateInput.value = '';
+            setDefaultDateRange(loadedYear);
 
             if (filterType === 'high_priority') {
                 document.getElementById('datasetSelect').value = 'calls';
