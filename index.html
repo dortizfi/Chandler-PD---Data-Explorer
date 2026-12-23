@@ -155,14 +155,15 @@
                     <div class="grid grid-cols-2 gap-2">
                         <div>
                             <label class="block text-xs font-semibold text-slate-600 mb-1" for="startDate">Start Date</label>
-                            <input type="date" id="startDate" onchange="scheduleFilters()" class="w-full bg-slate-50 border border-slate-300 text-slate-900 text-xs rounded-lg focus:ring-blue-500 focus:border-blue-500 p-2 outline-none">
+                            <input type="date" id="startDate" oninput="scheduleFilters()" onchange="scheduleFilters()" aria-describedby="dateFilterHint dateFilterWarning" class="w-full bg-slate-50 border border-slate-300 text-slate-900 text-xs rounded-lg focus:ring-blue-500 focus:border-blue-500 p-2 outline-none">
                         </div>
                         <div>
                             <label class="block text-xs font-semibold text-slate-600 mb-1" for="endDate">End Date</label>
-                            <input type="date" id="endDate" onchange="scheduleFilters()" class="w-full bg-slate-50 border border-slate-300 text-slate-900 text-xs rounded-lg focus:ring-blue-500 focus:border-blue-500 p-2 outline-none">
+                            <input type="date" id="endDate" oninput="scheduleFilters()" onchange="scheduleFilters()" aria-describedby="dateFilterHint dateFilterWarning" class="w-full bg-slate-50 border border-slate-300 text-slate-900 text-xs rounded-lg focus:ring-blue-500 focus:border-blue-500 p-2 outline-none">
                         </div>
                     </div>
-                    <div id="dateOrderWarning" class="hidden text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1">Start date is after end date — no records will match.</div>
+                    <p id="dateFilterHint" class="text-xs text-slate-500">Dates filter the loaded database year.</p>
+                    <div id="dateFilterWarning" role="status" class="hidden text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1"></div>
 
                     <div id="priorityFilterContainer">
                         <label class="block text-xs font-semibold text-slate-600 mb-1" for="priorityFilter">Priority Level (CAD Only)</label>
@@ -403,7 +404,9 @@
         const recordLinkStatus = document.getElementById('recordLinkStatus');
         const priorityFilterContainer = document.getElementById('priorityFilterContainer');
         const loadWarningBanner = document.getElementById('loadWarningBanner');
-        const dateOrderWarning = document.getElementById('dateOrderWarning');
+        const startDateInput = document.getElementById('startDate');
+        const endDateInput = document.getElementById('endDate');
+        const dateFilterWarning = document.getElementById('dateFilterWarning');
 
         // Security Utility: Sanitize text injected via innerHTML
         const escapeHTML = (str) => {
@@ -750,6 +753,11 @@
 
                 yearSelect.replaceChildren(...snapshot.years.map(year => new Option(year, year)));
                 yearSelect.disabled = false;
+                const availableYears = [...snapshot.years].sort();
+                for (const input of [startDateInput, endDateInput]) {
+                    input.min = `${availableYears[0]}-01-01`;
+                    input.max = `${availableYears.at(-1)}-12-31`;
+                }
 
                 const dateLabel = document.getElementById('snapshotDate');
                 dateLabel.textContent = `Data refreshed ${new Intl.DateTimeFormat('en-US', {
@@ -834,12 +842,18 @@
             };
         }
 
+        function getRecordDay(value) {
+            // Chandler records carry a calendar date. Compare it without a timezone conversion.
+            return /^(\d{4}-\d{2}-\d{2})(?:[ T]|$)/.exec(value || '')?.[1] || '';
+        }
+
         function processAndMapData(bundle) {
             rawData = (bundle.calls || []).map((item, idx) => {
                 const dt = getCallTimestamp(item);
                 return {
                     ...item,
                     _internal_idx: 'c_' + idx,
+                    _recordDay: getRecordDay(item.call_received_date_time || item.call_received_date),
                     _timestamp: dt ? dt.getTime() : 0,
                     _searchStr: [item.call_reported_as, item.call_closed_as, item.call_address, item.call_number, item.id, item.call_id, item.call_district, item.call_beat].join(' ').toLowerCase()
                 };
@@ -850,6 +864,7 @@
                 return {
                     ...item,
                     _internal_idx: 'g_' + idx,
+                    _recordDay: getRecordDay(item.report_event_date_time || item.report_event_date),
                     _timestamp: dt ? dt.getTime() : 0,
                     _searchStr: [item.report_number, item.report_primary_offense_description, item.report_address, item.report_summary_offense_description, item.report_district, item.report_beat].join(' ').toLowerCase()
                 };
@@ -860,6 +875,7 @@
                 return {
                     ...item,
                     _internal_idx: 'a_' + idx,
+                    _recordDay: getRecordDay(item.arrest_date_time || item.arrest_date),
                     _timestamp: dt ? dt.getTime() : 0,
                     _searchStr: [item.related_offense_report_number, item.arrest_charge, item.arrest_address, item.arrestee_name].join(' ').toLowerCase()
                 };
@@ -995,8 +1011,8 @@
             document.getElementById('typeFilter').value = 'all';
             document.getElementById('districtFilter').value = 'all';
             document.getElementById('beatFilter').value = 'all';
-            document.getElementById('startDate').value = '';
-            document.getElementById('endDate').value = '';
+            startDateInput.value = '';
+            endDateInput.value = '';
 
             if (filterType === 'high_priority') {
                 document.getElementById('datasetSelect').value = 'calls';
@@ -1023,33 +1039,52 @@
             filterDebounceTimer = window.setTimeout(() => applyFilters(), 120);
         }
 
+        function validateDateFilters(startDate, endDate) {
+            const startInvalid = !startDateInput.validity.valid;
+            const endInvalid = !endDateInput.validity.valid;
+            const reversed = !startInvalid && !endInvalid && startDate && endDate && startDate > endDate;
+            let warning = '';
+            if (startInvalid || endInvalid) {
+                const outOfRange = [startDateInput, endDateInput].some(input =>
+                    input.validity.rangeUnderflow || input.validity.rangeOverflow
+                );
+                warning = outOfRange
+                    ? `Choose a date from ${startDateInput.min.slice(0, 4)} through ${startDateInput.max.slice(0, 4)}.`
+                    : 'Enter a complete date or clear the field.';
+            } else if (reversed) {
+                warning = 'Start date is after end date.';
+            }
+            startDateInput.setAttribute('aria-invalid', String(Boolean(startInvalid || reversed)));
+            endDateInput.setAttribute('aria-invalid', String(Boolean(endInvalid || reversed)));
+            dateFilterWarning.textContent = warning;
+            dateFilterWarning.classList.toggle('hidden', !warning);
+            return !warning;
+        }
+
         function applyFilters() {
             const rawSearchTerm = document.getElementById('searchInput').value.toLowerCase().trim();
             const searchTerms = rawSearchTerm ? rawSearchTerm.split(/\s+/) : [];
 
             const sortOrder = document.getElementById('sortOrder').value;
-            const startDateRaw = document.getElementById('startDate').value;
-            const endDateRaw = document.getElementById('endDate').value;
+            const startDate = startDateInput.value;
+            const endDate = endDateInput.value;
             const typeFilter = document.getElementById('typeFilter').value;
             const districtFilter = document.getElementById('districtFilter').value;
             const beatFilter = document.getElementById('beatFilter').value;
 
-            const startDate = startDateRaw ? new Date(startDateRaw) : null;
-            const endDate = endDateRaw ? new Date(endDateRaw) : null;
-            if(endDate) endDate.setHours(23, 59, 59, 999);
-
-            if (startDate && endDate && startDate.getTime() > endDate.getTime()) {
-                dateOrderWarning.classList.remove('hidden');
-            } else {
-                dateOrderWarning.classList.add('hidden');
-            }
+            const validDates = validateDateFilters(startDate, endDate);
+            const useDateFilter = startDate || endDate;
 
             let sourceData = [];
             if (currentDataset === 'calls') sourceData = rawData;
             else if (currentDataset === 'gos') sourceData = goReports;
             else if (currentDataset === 'arrests') sourceData = arrestRecords;
 
-            let matchedData = sourceData.filter(record => {
+            const matchedData = validDates ? sourceData.filter(record => {
+                if (useDateFilter && (!record._recordDay
+                    || (startDate && record._recordDay < startDate)
+                    || (endDate && record._recordDay > endDate))) return false;
+
                 let matchesPriority = true;
                 let matchesType = true;
                 let matchesDistrict = true;
@@ -1085,14 +1120,8 @@
                     }
                 }
 
-                let matchesDate = true;
-                if (startDate || endDate) {
-                    if (startDate && record._timestamp < startDate.getTime()) matchesDate = false;
-                    if (endDate && record._timestamp > endDate.getTime()) matchesDate = false;
-                }
-
-                return matchesSearch && matchesPriority && matchesDate && matchesType && matchesDistrict && matchesBeat;
-            });
+                return matchesSearch && matchesPriority && matchesType && matchesDistrict && matchesBeat;
+            }) : [];
 
             matchedData.sort((a, b) => {
                 // Ensure records with missing/invalid dates always sink to the bottom
