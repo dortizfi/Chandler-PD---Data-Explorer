@@ -2,8 +2,9 @@ name: Refresh Chandler police data
 
 on:
   schedule:
-    # 4:23 a.m. in Chandler. The gate runs the build on alternate UTC days.
-    - cron: '23 11 * * *'
+    # Midnight in Chandler. The gate runs the build on alternate local dates.
+    - cron: '0 0 * * *'
+      timezone: 'America/Phoenix'
   workflow_dispatch:
   push:
     branches: [main]
@@ -29,7 +30,10 @@ jobs:
     steps:
       - name: Check 48-hour cadence
         id: cadence
-        run: echo "refresh=$(( $(date -u +%s) / 86400 % 2 ))" >> "$GITHUB_OUTPUT"
+        run: |
+          local_date=$(TZ=America/Phoenix date +%F)
+          midnight=$(date -u -d "$local_date" +%s)
+          echo "refresh=$(( midnight / 86400 % 2 ))" >> "$GITHUB_OUTPUT"
       - name: Keep the schedule active during repository inactivity
         if: github.event_name == 'workflow_dispatch' || steps.cadence.outputs.refresh == '1'
         env:
