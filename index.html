@@ -107,22 +107,15 @@
                     <div>
                         <label class="block text-xs font-semibold text-slate-600 mb-1" for="yearSelect">Database Year</label>
                         <select id="yearSelect" class="w-full bg-slate-50 border border-slate-300 text-slate-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 p-2 outline-none transition-shadow hover:bg-white">
-                            <option value="" selected disabled>Select a year</option>
-                            <option value="2026">2026 (Current)</option>
-                            <option value="2025">2025</option>
-                            <option value="2024">2024</option>
-                            <option value="2023">2023</option>
-                            <option value="2022">2022</option>
-                            <option value="2021">2021</option>
-                            <option value="2020">2020</option>
-                            <option value="2019">2019</option>
+                            <option value="" selected disabled>Loading years…</option>
                         </select>
                     </div>
 
-                    <button id="fetchBtn" onclick="fetchData()" class="w-full bg-slate-900 hover:bg-slate-800 text-white font-medium py-2.5 px-4 rounded-lg transition-all text-sm flex justify-center items-center gap-2 shadow-sm hover:shadow active:scale-[0.98]">
+                    <button id="fetchBtn" onclick="fetchData()" disabled class="w-full bg-slate-900 hover:bg-slate-800 text-white font-medium py-2.5 px-4 rounded-lg transition-all text-sm flex justify-center items-center gap-2 shadow-sm hover:shadow active:scale-[0.98]">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>
                         <span id="fetchBtnText">Load Records</span>
                     </button>
+                    <p id="snapshotDate" class="text-xs text-slate-500" hidden></p>
                     <div id="loadWarningBanner" class="hidden text-xs bg-amber-50 border border-amber-200 text-amber-800 rounded-lg p-2 leading-snug"></div>
                 </div>
             </div>
@@ -677,19 +670,6 @@
         }
 
         // CSV Loading and Parsing
-        function shouldIncludeRow(entry, type, year) {
-            const selectedYear = String(year || '').trim();
-            if (!selectedYear) return true;
-
-            if (type === 'calls') {
-                const rowYear = String(entry.call_year || entry.call_received_date || '').trim();
-                return rowYear === selectedYear || (entry.call_received_date || '').startsWith(`${selectedYear}-`);
-            }
-            if (type === 'gos') return String(entry.report_year || entry.report_event_date || '').trim().startsWith(selectedYear);
-            if (type === 'arrests') return String(entry.arrest_year || entry.arrest_date || '').trim().startsWith(selectedYear);
-            return true;
-        }
-
         function parseCsvText(text) {
             const rows = [];
             let row = [];
@@ -733,27 +713,55 @@
             return rows.filter(r => !(r.length === 1 && r[0].trim() === ''));
         }
 
-        async function fetchWithTimeout(url, timeoutMs) {
+        async function fetchSnapshotFile(path, read) {
             const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), timeoutMs);
+            const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
             try {
-                return await fetch(url, { signal: controller.signal });
+                const response = await fetch(path, { signal: controller.signal, cache: 'no-cache' });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                return await read(response);
+            } catch (error) {
+                if (error.name === 'AbortError') throw new Error('Request timed out');
+                throw error;
             } finally {
                 clearTimeout(timer);
             }
         }
 
-        async function loadCsvFile(fileUrl, type, year) {
-            let response;
+        async function initializeRecords() {
+            const yearSelect = document.getElementById('yearSelect');
+            yearSelect.disabled = true;
             try {
-                response = await fetchWithTimeout(fileUrl, FETCH_TIMEOUT_MS);
-            } catch (err) {
-                if (err && err.name === 'AbortError') throw new Error('Request timed out');
-                throw new Error('Network error (possible CORS or connectivity issue)');
-            }
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const snapshot = await fetchSnapshotFile('./data/snapshot.json', response => response.json());
+                const refreshedAt = new Date(snapshot.refreshedAt);
+                if (!Array.isArray(snapshot.years) || !snapshot.years.length
+                    || !snapshot.years.every(year => typeof year === 'string' && /^\d{4}$/.test(year))
+                    || !Number.isFinite(refreshedAt.getTime())) {
+                    throw new Error('Invalid snapshot metadata');
+                }
 
-            const text = await response.text();
+                yearSelect.replaceChildren(...snapshot.years.map(year => new Option(year, year)));
+                yearSelect.disabled = false;
+
+                const dateLabel = document.getElementById('snapshotDate');
+                dateLabel.textContent = `Data refreshed ${new Intl.DateTimeFormat('en-US', {
+                    dateStyle: 'medium', timeZone: 'America/Phoenix'
+                }).format(refreshedAt)}`;
+                dateLabel.hidden = false;
+                await fetchData();
+            } catch (error) {
+                console.error('Snapshot load error:', error);
+                yearSelect.options[0].textContent = 'Years unavailable';
+                setStatus('Could not load data', 'error');
+                showLoadWarning('The published data is unavailable. Reload the page to try again.');
+            }
+        }
+
+        async function loadCsvFile(fileUrl) {
+            const text = await fetchSnapshotFile(fileUrl, response => {
+                const csvStream = response.body.pipeThrough(new DecompressionStream('gzip'));
+                return new Response(csvStream).text();
+            });
             const rowsRaw = parseCsvText(text);
             if (rowsRaw.length < 2) return [];
 
@@ -767,23 +775,23 @@
                 headers.forEach((header, index) => {
                     entry[header] = values[index] !== undefined ? values[index].trim() : '';
                 });
-                if (shouldIncludeRow(entry, type, year)) rows.push(entry);
+                rows.push(entry);
             }
             return rows;
         }
 
         async function loadCsvBundle(year) {
-            const directoryPath = 'https://pub-2fa3e4f059b7421d993f0d69e62e86be.r2.dev/';
+            const directoryPath = `./data/${year}/`;
 
             const filesToTry = [
-                { name: `${directoryPath}calls_for_service.csv`, type: 'calls', label: 'Calls for Service' },
-                { name: `${directoryPath}general_offenses.csv`, type: 'gos', label: 'General Offenses' },
-                { name: `${directoryPath}arrest_bookings.csv`, type: 'arrests', label: 'Arrest Bookings' }
+                { name: `${directoryPath}calls_for_service.csv.gz`, type: 'calls', label: 'Calls for Service' },
+                { name: `${directoryPath}general_offenses.csv.gz`, type: 'gos', label: 'General Offenses' },
+                { name: `${directoryPath}arrest_bookings.csv.gz`, type: 'arrests', label: 'Arrest Bookings' }
             ];
 
             const results = await Promise.all(filesToTry.map(async file => {
                 try {
-                    const rows = await loadCsvFile(file.name, file.type, year);
+                    const rows = await loadCsvFile(file.name);
                     return { type: file.type, label: file.label, rows: rows, success: true };
                 } catch (error) {
                     console.warn(`Could not load ${file.name}:`, error);
@@ -793,7 +801,7 @@
 
             const allFailed = results.every(r => r.success === false);
             if (allFailed) {
-                throw new Error("Could not connect to Cloudflare R2. Check CORS or URL.");
+                throw new Error('The published records are unavailable.');
             }
 
             const failedLabels = results.filter(r => !r.success).map(r => r.label);
@@ -873,7 +881,7 @@
                 const totalRows = rawData.length + goReports.length + arrestRecords.length;
 
                 if (totalRows === 0) {
-                    setStatus(`No records found for ${year} in the R2 bucket.`, 'warning');
+                    setStatus(`No records found for ${year}.`, 'warning');
                 } else if (bundle.failedLabels && bundle.failedLabels.length > 0) {
                     setStatus(`Loaded ${rawData.length} calls, ${goReports.length} GOs, ${arrestRecords.length} arrests (partial)`, 'warning');
                     showLoadWarning(`Could not load: ${bundle.failedLabels.join(', ')}. Cross-linking to those record types will be unavailable this session.`);
@@ -888,7 +896,7 @@
                 applyFilters();
             } catch (error) {
                 console.error('CSV Load Error:', error);
-                setStatus(`Connection failed: ${error && error.message ? error.message : 'check CORS settings or exact filenames in R2.'}`, 'error');
+                setStatus(`Connection failed: ${error && error.message ? error.message : 'the published records could not be loaded.'}`, 'error');
 
                 populateDynamicDropdowns();
                 applyFilters();
@@ -1512,6 +1520,7 @@
                 }
             }, 100);
         }
+        initializeRecords();
     </script>
 </body>
 </html>
