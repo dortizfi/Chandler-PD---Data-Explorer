@@ -3,6 +3,7 @@
 import argparse
 import csv
 import gzip
+import hashlib
 import json
 import shutil
 import subprocess
@@ -19,6 +20,11 @@ DATASETS = {
     "general-offenses": ("report_number", "report_year", "report_event_date_time"),
     "arrest-bookings": ("arrest_number", "arrest_year", "arrest_date_time"),
 }
+ARREST_LINK_COLUMNS = (
+    "arrest_id", "arrestee_unique_number", "arrestee_age", "arrest_charge",
+    "arrest_charge_severity", "arrest_charge_count", "arrest_class",
+    "related_offense_report_number", "arrest_date_time",
+)
 SITE_LIMIT_BYTES = 1_000_000_000
 
 
@@ -55,17 +61,27 @@ def split_export(source, data, slug, required_columns):
         if not set(required_columns).issubset(headers):
             raise ValueError(f"{slug}: CSV is missing required columns")
         year_index = headers.index(year_column)
+        source_width = len(headers)
+        arrest_link_indexes = []
+        if slug == "arrest-bookings":
+            arrest_link_indexes = [headers.index(column) for column in ARREST_LINK_COLUMNS]
+            headers.append("_arrest_link_id")
         writers = {}
         for row in reader:
             if not row:
                 continue
-            if len(row) != len(headers):
+            if len(row) != source_width:
                 raise ValueError(f"{slug}: unexpected column count at line {reader.line_num}")
             year = row[year_index].strip()
             if len(year) != 4 or not year.isascii() or not year.isdecimal():
                 raise ValueError(f"{slug}: invalid {year_column} at line {reader.line_num}")
             if year not in writers:
                 writers[year] = open_year_file(stack, data, year, filename, headers)
+            if arrest_link_indexes:
+                # A booking ID can cover several rows. Use booking and charge details
+                # to make the link independent of the city's export row numbering.
+                identity = json.dumps([row[index].strip() for index in arrest_link_indexes])
+                row.append(hashlib.sha256(identity.encode("utf-8")).hexdigest())
             writers[year].writerow(row)
             counts[year] += 1
 
